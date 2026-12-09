@@ -12,6 +12,10 @@
   - name: Create metrics-values.yaml
     copy:
       content: |
+        tolerations:
+          - key: "node-role.kubernetes.io/control-plane"
+            operator: "Exists"
+            effect: "NoSchedule"
         defaultArgs:
           - --cert-dir=/tmp
           - --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname
