@@ -92,11 +92,12 @@ data:
       "Network": "{{kube_pod_network_cidr}}",
       "Backend": {
         "Type": "vxlan"
-      }
 {% if kube_dual_stack %}
-      ,
-      "EnableIPv6": true
+      },
+      "EnableIPv6": true,
       "IPv6Network": "{{kube_pod_network_cidr_ipv6}}"
+{% else %}
+      }
 {% endif %}
     }
 kind: ConfigMap
