@@ -2,6 +2,26 @@
 - name: Copy 'is_cluster_ready' file
   copy: dest=/bin/is_cluster_ready src=is_cluster_ready mode=0755
 
+- name: Set default public DNS name from additional DNS names
+  set_fact:
+    kube_public_dns_name: "{{ kube_public_additional_dns_names[0] }}"
+  when: kube_public_dns_name == "" and kube_public_additional_dns_names != []
+
+- name: Set default nip.io DNS name
+  set_fact:
+    kube_public_dns_name: "{{ kube_cert_public_ip }}.nip.io"
+  when: kube_public_dns_name == ""
+
+- name: Set default Ingress type
+  set_fact:
+    kube_ingress_type: "nginx"
+  when: kube_ingress_type == ""
+
+- set_fact:
+    kube_public_dns_name: "{{ kube_public_dns_name | regex_replace('^\\*\\.', 'k8s.') }}"
+  when: kube_public_dns_name.startswith('*.') and kube_cert_manager_challenge != 'dns01'
+
+
 - block:
 
   - name: Create kubeadm-config file
@@ -26,7 +46,9 @@
   - name: Add Kube API server --service-node-port-range option
     set_fact:
       kube_apiserver_options: "{{ [{'option': '--service-node-port-range', 'value': '80-35000'}] + kube_apiserver_options }}"
-    when: kube_install_ingress | bool and not node_port_exists | bool
+    when:
+      - kube_install_ingress | bool or kube_install_gateway_api | bool
+      - not node_port_exists | bool
 
   - name: Add Kube API server options
     lineinfile:
@@ -87,7 +109,7 @@
 
   - set_fact:
       k3s_args: "{{k3s_args}} --service-node-port-range=80-32000"
-    when: kube_install_ingress | bool
+    when: kube_install_ingress | bool or kube_install_gateway_api | bool
 
   - name: Install k3s server
     command: sh /tmp/k3s.sh {{k3s_args}} creates=/etc/rancher/k3s/k3s.yaml
@@ -117,8 +139,6 @@
   environment:
     KUBECONFIG: "{{KUBECONFIG}}"
 
-- include_tasks: cert-manager.yaml
-
 - block:
     - name: Create kubernetes-dashboard.yaml
       copy: src=kubernetes-dashboard.yaml dest=/tmp/kubernetes-dashboard.yaml
@@ -128,15 +148,7 @@
         KUBECONFIG: "{{KUBECONFIG}}"
   when: kube_deploy_dashboard | bool
 
-- name: Install metrics-server helm chart
-  import_tasks: helm_chart.yaml
-  vars:
-    helm_chart_name: metrics-server
-    helm_chart_namespace: kube-system
-    helm_repo_name: metrics-server
-    helm_repo_url: https://kubernetes-sigs.github.io/metrics-server
-    helm_chart_version: "{{ kube_metrics_chart_version }}"
-    helm_wait: false
+- import_tasks: metrics.yaml
   when: kube_install_metrics | bool
 
 - name: Add persistent volumes to kube cluster  
@@ -167,35 +179,57 @@
 - import_tasks: nfs-csi.yaml
   when: kube_install_nfs_client | bool and not kube_install_longhorn | bool
 
-- block:
-    - name: Create longhorn.yaml
-      template: src=longhorn.j2 dest=/tmp/longhorn.yaml
-    - name: Apply longhorn.yaml
-      command: kubectl apply -f /tmp/longhorn.yaml
-      environment:
-        KUBECONFIG: "{{KUBECONFIG}}"
+- import_tasks: longhorn-csi.yaml
   when: kube_install_longhorn | bool
+
+- import_tasks: local-path-provisioner.yaml
+  when: kube_install_local_path | bool
+
+- name: Disable Ingress if Gateway API is enabled
+  set_fact:
+    kube_install_ingress: false
+  when: kube_install_gateway_api | bool
 
 - import_tasks: ingress.yaml
   when: kube_install_ingress | bool
 
-- block:
-    - name: Create nvidia-device-plugin.yaml
-      template: src=nvidia-device-plugin.j2 dest=/tmp/nvidia-device-plugin.yml
-    - name: Apply nvidia-device-plugin.yaml
-      command: kubectl apply -f /tmp/nvidia-device-plugin.yml
-      environment:
-        KUBECONFIG: "{{KUBECONFIG}}"
-  when: kube_nvidia_support | bool
+- import_tasks: gateway-api.yaml
+  when: kube_install_gateway_api | bool
 
-- block:
-    - name: Create kubernetes-dashboard-ingress.yaml
-      template: src=kubernetes-dashboard-ingress.j2 dest=/tmp/kubernetes-dashboard-ingress.yaml
-    - name: Apply kubernetes-dashboard-ingress.yaml
-      command: kubectl apply -f /tmp/kubernetes-dashboard-ingress.yaml
-      environment:
-        KUBECONFIG: "{{KUBECONFIG}}"
-  when: kube_install_ingress | bool and kube_deploy_dashboard | bool
+- include_tasks: cert-manager.yaml
+  when: kube_cert_manager | bool or kube_install_gateway_api | bool
+
+- name: Validate GPU Operator container runtime
+  fail:
+    msg: >-
+      The NVIDIA GPU Operator does not support Docker as the Kubernetes runtime.
+      Set kube_cri_runtime to containerd or crio, or disable kube_install_gpu_operator.
+  when:
+    - kube_install_gpu_operator | bool
+    - kube_install_method == "kubeadm"
+    - kube_cri_runtime == "docker"
+
+- name: Install NVIDIA GPU Operator
+  block:
+    - name: Create GPU Operator Helm values
+      template:
+        src: gpu-operator-values.yaml.j2
+        dest: /tmp/gpu-operator-values.yaml
+
+    - name: Install NVIDIA GPU Operator Helm chart
+      import_tasks: helm_chart.yaml
+      vars:
+        helm_chart_name: gpu-operator
+        helm_chart_namespace: gpu-operator
+        helm_repo_name: nvidia
+        helm_repo_url: https://helm.ngc.nvidia.com/nvidia
+        helm_chart_version: "{{ kube_gpu_operator_chart_version }}"
+        helm_wait: false
+        helm_values_file: /tmp/gpu-operator-values.yaml
+  when: kube_install_gpu_operator | bool
+
+- import_tasks: dashboard.yaml
+  when: kube_deploy_dashboard | bool
 
 - import_tasks: kubeapps.yaml
   when: kube_install_kubeapps | bool
