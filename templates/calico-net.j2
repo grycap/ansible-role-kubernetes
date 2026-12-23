@@ -69,7 +69,9 @@ data:
           "nodename": "__KUBERNETES_NODE_NAME__",
           "mtu": __CNI_MTU__,
           "ipam": {
-              "type": "calico-ipam"
+              "type": "calico-ipam",
+              "assign_ipv4": "true"{% if kube_dual_stack %},
+              "assign_ipv6": "true"{% endif %}
           },
           "policy": {
               "type": "k8s"
@@ -7183,14 +7185,18 @@ spec:
             # Auto-detect the BGP IP address.
             - name: IP
               value: "autodetect"
+{% if kube_dual_stack %}
+            - name: IP6
+              value: "autodetect"
+{% endif %}
             # Disable IP-in-IP and use VXLAN for the default IPv4 pool.
             - name: CALICO_IPV4POOL_IPIP
               value: "Never"
             - name: CALICO_IPV4POOL_VXLAN
               value: "Always"
-            # Enable or Disable VXLAN on the default IPv6 IP pool.
+            # Enable VXLAN on the default IPv6 pool when dual stack is enabled.
             - name: CALICO_IPV6POOL_VXLAN
-              value: "Never"
+              value: "{{ 'Always' if kube_dual_stack else 'Never' }}"
             # Set MTU for tunnel device used if ipip is enabled
             - name: FELIX_IPINIPMTU
               valueFrom:
@@ -7214,15 +7220,19 @@ spec:
             # no effect. This should fall within `--cluster-cidr`.
             - name: CALICO_IPV4POOL_CIDR
               value: "{{kube_pod_network_cidr}}"
+{% if kube_dual_stack %}
+            - name: CALICO_IPV6POOL_CIDR
+              value: "{{kube_pod_network_cidr_ipv6}}"
+{% endif %}
             # Disable file logging so `kubectl logs` works.
             - name: CALICO_DISABLE_FILE_LOGGING
               value: "true"
             # Set Felix endpoint to host default action to ACCEPT.
             - name: FELIX_DEFAULTENDPOINTTOHOSTACTION
               value: "ACCEPT"
-            # Disable IPv6 on Kubernetes.
+            # Enable IPv6 only when Kubernetes dual stack is enabled.
             - name: FELIX_IPV6SUPPORT
-              value: "false"
+              value: "{{ 'true' if kube_dual_stack else 'false' }}"
             - name: FELIX_HEALTHENABLED
               value: "true"
           securityContext:
